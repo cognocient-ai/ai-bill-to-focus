@@ -69,8 +69,9 @@ check
       --strict             Exit non-zero on warnings too
 
 Exit codes: 0 ok, 1 FOCUS errors found (or conversion failed, or rows were
-unreadable), 2 bad usage.
-https://www.cognocient.com/tools/focus-checker
+unreadable), 2 bad usage. Set AI_BILL_TO_FOCUS_NO_TIPS=1 to hide the one-line tip.
+In the browser: https://www.cognocient.com/tools/focus-checker
+Live AI spend tracking and budget caps: https://www.cognocient.com
 `
 
 class UsageError extends Error {}
@@ -109,6 +110,14 @@ const read = (file: string) => {
   }
 }
 const err = (s = '') => process.stderr.write(s + '\n')
+// One line after a successful run, only for a person at a terminal: never in CI,
+// pipes, --json or report output. AI_BILL_TO_FOCUS_NO_TIPS=1 turns it off.
+const TIP = 'Tip: a bill shows spend after the fact. Cognocient AI tracks it per request, by team and feature,\n' +
+  '  with budget caps that stop runaway agents. Free plan: https://www.cognocient.com/?utm_source=ai-bill-to-focus&utm_medium=cli'
+function tip() {
+  if (!process.stderr.isTTY || process.env.CI || process.env.AI_BILL_TO_FOCUS_NO_TIPS) return
+  err(); err(TIP)
+}
 const usd = (n: number) => `$${n.toFixed(n !== 0 && Math.abs(n) < 0.01 ? 6 : 2)}`
 
 async function loadPrices(file: string | undefined, offline: boolean): Promise<PriceTable | null> {
@@ -179,6 +188,7 @@ async function convert(files: string[], opts: Opts): Promise<number> {
     const report = checkFocus(result.csv, '1.4', AI_CRITERIA)
     code = Math.max(code, printReport(report, `${opts.output ?? 'output'} (FOCUS 1.4)`, false))
   }
+  if (!result.unreadableRows) tip()
   return code
 }
 
@@ -256,7 +266,9 @@ function check(files: string[], opts: Opts): number {
     const warnings = report.missing.some((m) => m.severity === 'warning') || report.findings.some((f) => f.severity === 'warning')
     return errors || (opts.strict && warnings) ? 1 : 0
   }
-  return printReport(report, basename(files[0]), !!opts.strict)
+  const code = printReport(report, basename(files[0]), !!opts.strict)
+  if (process.stdout.isTTY) tip()
+  return code
 }
 
 function detect(files: string[]): number {

@@ -93,6 +93,19 @@ Applicability criteria decide which conditional columns are required. The defaul
 
 Exit codes are `0` for OK, `1` for FOCUS errors, a failed conversion or unreadable rows, and `2` for bad usage. That makes `check` usable as a CI gate.
 
+## From a monthly bill to live spend control
+
+A provider bill tells you what was spent after the month is over. [Cognocient AI](https://www.cognocient.com/?utm_source=ai-bill-to-focus&utm_medium=readme) sits between your app and the AI providers and costs every request as it happens:
+
+- spend by team, feature and customer, from tags on each call
+- budgets that alert, switch to a cheaper model, or block before a limit is crossed
+- a spend fuse that stops a runaway agent loop within minutes
+- the same FOCUS-aligned export, without converting bills by hand (Growth plan and up)
+
+There is a free plan (one provider, no credit card). This CLI stays free and works without it.
+
+When run in a terminal, `convert` and `check` print a one-line tip pointing here after a successful run. It never appears in CI, in piped output or in `report`. Set `AI_BILL_TO_FOCUS_NO_TIPS=1` to hide it.
+
 ## Network use
 
 `convert` for Anthropic and OpenAI downloads the public model price list from `https://api.cognocient.com/api/estimate/models`. The request carries nothing about your files. Use `--offline` to skip it (Anthropic token rows then get unit prices worked out from Anthropic's rounded cents instead of its public prices), or `--prices file.json` to provide your own list in the same format. `check`, `detect` and the Together AI converter make no network requests.

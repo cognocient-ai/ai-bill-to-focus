@@ -217,3 +217,12 @@ test('check fails a raw provider export and explains it', () => {
   assert.equal(j.status, 1)
   assert.equal(JSON.parse(j.stdout).version, '1.4')
 })
+
+test('the Cognocient tip never shows outside a terminal', () => {
+  // spawnSync pipes stdout and stderr, as CI and scripts do.
+  const r = run('convert', fx('anthropic-cost.csv'), '--prices', fx('prices.json'), '-o', join(out, 'tip.csv'))
+  assert.equal(r.status, 0, r.stderr)
+  assert.doesNotMatch(r.stderr + r.stdout, /Tip:|utm_source/)
+  const c = run('check', fx('anthropic-cost.csv'))
+  assert.doesNotMatch(c.stderr + c.stdout, /Tip:|utm_source/)
+})
