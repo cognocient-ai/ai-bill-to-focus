@@ -1,6 +1,6 @@
 # ai-bill-to-focus
 
-Turn AI provider bills into [FinOps FOCUS](https://focus.finops.org) 1.4 CSV, and check any CSV against the FOCUS 1.2, 1.3 or 1.4 rules. Everything runs on your machine; your files are never uploaded.
+Turn AI provider bills into [FinOps FOCUS](https://focus.finops.org) 1.4 or 1.5 CSV, and check any CSV against the FOCUS 1.2, 1.3, 1.4 or 1.5 rules. Everything runs on your machine; your files are never uploaded.
 
 ```sh
 npx ai-bill-to-focus convert cost.csv usage.csv -o focus.csv --check
@@ -80,8 +80,8 @@ Columns are read by name, so a reordered file converts the same. Every converter
 
 ```
 ai-bill-to-focus convert <export.csv>... [-o focus.csv] [--account-id ID] [--account-name NAME]
-                                         [--prices prices.json | --offline] [--check]
-ai-bill-to-focus check <file.csv> [-v 1.4|1.3|1.2] [-c ai|all|none|LIST] [--json] [--strict]
+                                         [--prices prices.json | --offline] [-v 1.4|1.5] [--check]
+ai-bill-to-focus check <file.csv> [-v 1.4|1.5|1.3|1.2] [-c ai|all|none|LIST] [--json] [--strict]
 ai-bill-to-focus check --list-criteria [-v 1.4]
 ai-bill-to-focus detect <file.csv>...
 ai-bill-to-focus report <export.csv>... [--prices prices.json | --offline]
@@ -89,7 +89,11 @@ ai-bill-to-focus report <export.csv>... [--prices prices.json | --offline]
 
 `check` runs the rule models from the FinOps Foundation's [focus-validator](https://github.com/finopsfoundation/focus-spec-validator) (column presence, types, formats, allowed values and cross-column rules), ported to JavaScript. Rules that need the full validator, such as dynamic rules, are counted and reported, not silently passed. To certify a file, run the official validator as well.
 
-Applicability criteria decide which conditional columns are required. The default, `ai`, declares what a direct AI API bill supports: account naming, tagging, usage measurement, unit pricing and a public price list. Use `--list-criteria` to see the rest.
+Applicability criteria decide which conditional columns are required. The default, `ai`, declares what a direct AI API bill supports: account naming, tagging, usage measurement, unit pricing and a public price list. Use `--list-criteria` to see the rest. FOCUS 1.5 calls them operating model conditions and names them differently (`IncludesTags`, `IncludesUnitPricing`, ...); `ai` picks the matching ones.
+
+### FOCUS 1.5
+
+FOCUS 1.5 (ratified 3 December 2026) defines the AI model and token properties of `SkuPriceDetails`. `convert -v 1.5` writes them under their FOCUS names (`ModelDeveloper`, `ModelId`, `TokenDirection`, `TokenCacheAction`) instead of the `x_` names 1.4 requires, and adds `ContractedUnitPrice`, which 1.5 requires whenever there is unit pricing (it equals `ListUnitPrice`, since provider bills carry no negotiated terms). `check -v 1.5` runs the official 1.5 rule model from the [FOCUS spec repo](https://github.com/FinOps-Open-Cost-and-Usage-Spec/FOCUS_Spec/tree/v1.5/specification/requirements_model/releases/1.5): focus-validator doesn't ship 1.5 rules yet, so treat a clean 1.5 check as a good sign, not a certification.
 
 Exit codes are `0` for OK, `1` for FOCUS errors, a failed conversion or unreadable rows, and `2` for bad usage. That makes `check` usable as a CI gate.
 

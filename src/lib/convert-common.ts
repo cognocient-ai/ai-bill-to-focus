@@ -208,3 +208,34 @@ export function priceFor(prices: PriceTable | null, model: string): ModelPrice |
   if (!prices) return null
   return prices[model] ?? prices[model.replace(/-\d{4}-\d{2}-\d{2}$|-\d{8}$/, '')] ?? null
 }
+
+// FOCUS 1.5 defines these SkuPriceDetails properties; 1.2-1.4 don't, so the
+// converters write them with the x_ prefix. 1.5 requires the FOCUS-defined key
+// when an equivalent custom one is present, so the prefix goes.
+const FOCUS_15_PROPERTIES = ['ModelDeveloper', 'ModelId', 'TokenDirection', 'TokenCacheAction']
+
+/** A converter's FOCUS 1.4 CSV as FOCUS 1.5: the same rows, with the AI model and
+ *  token properties under their FOCUS-defined names, and ContractedUnitPrice,
+ *  which 1.5 requires whenever there is unit pricing. Provider bills carry no
+ *  negotiated terms, so it equals ListUnitPrice and ContractedCost equals
+ *  ListCost, as 1.5 requires. 1.5 removes and renames no columns, and its new
+ *  requester columns are conditional. */
+export function asFocus15(csv: string): string {
+  const rows = parseCsv(csv).filter((r) => r.length > 1 || r[0] !== '')
+  const [header14, ...body] = rows
+  const at = header14.indexOf('SkuPriceDetails')
+  const header = header14.includes('ContractedUnitPrice') ? header14
+    : header14.flatMap((h) => (h === 'ListCost' ? [h, 'ContractedUnitPrice'] : [h]))
+  const out = body.map((r) => {
+    const rec: Record<string, string | null> = Object.fromEntries(header14.map((h, i) => [h, r[i] === '' ? null : r[i]]))
+    rec.ContractedUnitPrice = rec.ListUnitPrice ?? null
+    if (rec.ListCost !== null) rec.ContractedCost = rec.ListCost
+    if (at >= 0 && rec.SkuPriceDetails) {
+      const d = JSON.parse(rec.SkuPriceDetails) as Record<string, unknown>
+      const renamed = Object.entries(d).map(([k, v]) => [FOCUS_15_PROPERTIES.includes(k.replace(/^x_/, '')) ? k.replace(/^x_/, '') : k, v] as const)
+      rec.SkuPriceDetails = JSON.stringify(Object.fromEntries(renamed.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))))
+    }
+    return rec
+  })
+  return writeCsv(header, out)
+}

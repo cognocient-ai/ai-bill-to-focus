@@ -1,7 +1,7 @@
 {
   "name": "ai-bill-to-focus",
-  "version": "0.2.6",
-  "description": "Convert AI provider bills (Anthropic, OpenAI, Together AI) to FinOps FOCUS 1.4 CSV, and check any CSV against the FOCUS 1.2-1.4 rules. Runs locally; your files never leave your machine.",
+  "version": "0.3.0",
+  "description": "Convert AI provider bills (Anthropic, OpenAI, Together AI) to FinOps FOCUS 1.4 or 1.5 CSV, and check any CSV against the FOCUS 1.2-1.5 rules. Runs locally; your files never leave your machine.",
   "keywords": [
     "focus",
     "finops",

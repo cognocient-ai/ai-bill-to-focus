@@ -7,8 +7,9 @@
 import rules12 from './rules-1.2.json'
 import rules13 from './rules-1.3.json'
 import rules14 from './rules-1.4.json'
+import rules15 from './rules-1.5.json'
 
-export type FocusVersion = '1.2' | '1.3' | '1.4'
+export type FocusVersion = '1.2' | '1.3' | '1.4' | '1.5'
 
 type Req = { CheckFunction: string; [k: string]: unknown }
 
@@ -28,15 +29,27 @@ const RULES: Record<FocusVersion, RuleFile> = {
   '1.2': rules12 as RuleFile,
   '1.3': rules13 as RuleFile,
   '1.4': rules14 as RuleFile,
+  // 1.5: the official rule model from the FOCUS spec repo (tag v1.5); focus-validator
+  // doesn't ship it yet (backend/scripts/focus_model_15.py).
+  '1.5': rules15 as RuleFile,
 }
 
-export const VERSIONS: FocusVersion[] = ['1.4', '1.3', '1.2']
+export const VERSIONS: FocusVersion[] = ['1.5', '1.4', '1.3', '1.2']
+export const LATEST: FocusVersion = '1.5'
 export const MAX_CHECKED_ROWS = 50_000
 
 // The capabilities that honestly fit a direct AI API bill (OpenAI, Anthropic, ...):
 // named accounts, tags, metered usage, published unit prices. No regions,
 // commitments, negotiated pricing or sub-accounts the provider defines.
 export const AI_CRITERIA = ['ACCOUNT_NAMING_SUPPORTED', 'TAGGING_SUPPORTED', 'USAGE_MEASUREMENT_SUPPORTED', 'UNIT_PRICING_SUPPORTED', 'PUBLIC_PRICE_LIST_SUPPORTED']
+// 1.5 renamed the criteria to operating model conditions (and dropped account
+// naming and public price lists as conditions).
+export const AI_CRITERIA_15 = ['IncludesTags', 'IncludesUsageMeasurement', 'IncludesUnitPricing']
+
+/** The "AI API bill" criteria in a version's own names. */
+export function aiCriteria(version: FocusVersion): string[] {
+  return version === '1.5' ? AI_CRITERIA_15 : AI_CRITERIA
+}
 
 export function criteriaFor(version: FocusVersion): Record<string, string> {
   return RULES[version].criteria

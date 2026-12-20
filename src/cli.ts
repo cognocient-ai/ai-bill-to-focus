@@ -1,12 +1,12 @@
-// ai-bill-to-focus: AI provider bills -> FOCUS 1.4 CSV, and a FOCUS checker,
+// ai-bill-to-focus: AI provider bills -> FOCUS 1.4 or 1.5 CSV, and a FOCUS checker,
 // on the command line. The checker and converters are the same code the web
 // tool at cognocient.com/tools/focus-checker runs in the browser.
 
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { AI_CRITERIA, checkFocus, criteriaFor, VERSIONS, type ConverterId, type FocusVersion, type Report } from './lib/engine'
-import { fetchPrices, parsePrices, type Account, type ConvertResult, type PriceTable } from './lib/convert-common'
+import { aiCriteria, checkFocus, criteriaFor, VERSIONS, type ConverterId, type FocusVersion, type Report } from './lib/engine'
+import { asFocus15, fetchPrices, parsePrices, type Account, type ConvertResult, type PriceTable } from './lib/convert-common'
 import { convertAnthropic } from './lib/convert-anthropic'
 import { convertOpenAI } from './lib/convert-openai'
 import { convertTogether } from './lib/convert-together'
@@ -27,7 +27,7 @@ const DEFAULT_ACCOUNT: Record<ConverterId, Account> = {
 }
 
 const HELP = `ai-bill-to-focus ${__VERSION__}
-Convert AI provider bills to FinOps FOCUS 1.4 CSV and check CSVs against FOCUS.
+Convert AI provider bills to FinOps FOCUS 1.4 or 1.5 CSV and check CSVs against FOCUS.
 Files are read locally and never uploaded.
 
 Usage
@@ -52,7 +52,9 @@ convert
       --prices <file>      Price list JSON (format of api.cognocient.com/api/estimate/models)
       --offline            Don't fetch the public price list (Anthropic rows keep
                            the export's rounded dollars; OpenAI skips its price sanity check)
-      --check              Check the output against FOCUS 1.4 afterwards
+  -v, --focus-version <v>  1.4 (default) or 1.5. 1.5 names the model and token
+                           properties in SkuPriceDetails the way FOCUS 1.5 defines them
+      --check              Check the output against that FOCUS version afterwards
 
 report
   Converts in memory and prints a report that is safe to paste into a public
@@ -61,9 +63,11 @@ report
   counts. No dollar amounts, account, project, workspace or key names.
 
 check
-  -v, --focus-version <v>  1.4 (default), 1.3 or 1.2
+  -v, --focus-version <v>  1.4 (default), 1.5, 1.3 or 1.2. The 1.5 rules come from
+                           the official 1.5 rule model in the FOCUS spec repo
   -c, --criteria <list>    Applicability criteria: "ai" (default), "all", "none",
                            or comma-separated names, e.g. TAGGING_SUPPORTED
+                           (1.5 calls them conditions, e.g. IncludesTags)
       --list-criteria      Print the criteria for the version and exit
       --json               Print the full report as JSON
       --strict             Exit non-zero on warnings too
@@ -157,19 +161,28 @@ async function runConversion(files: string[], opts: Opts, command = 'convert') {
   }
   const prices = p === 'together' ? null : await loadPrices(opts.prices as string | undefined, !!opts.offline)
   const usage = slots.usage?.text ?? null
-  const result: ConvertResult =
+  const converted: ConvertResult =
     p === 'anthropic' ? convertAnthropic(slots.cost.text, usage, prices, account)
       : p === 'openai' ? convertOpenAI(slots.cost.text, usage, prices, account)
         : convertTogether(slots.cost.text, account)
-  return { p, prices, result, inputs: [slots.cost, ...(slots.usage ? [slots.usage] : [])] }
+  const version = outputVersion(opts)
+  const result = version === '1.5' ? { ...converted, csv: asFocus15(converted.csv) } : converted
+  return { p, prices, result, version, inputs: [slots.cost, ...(slots.usage ? [slots.usage] : [])] }
+}
+
+/** convert / report output version: 1.4 unless -v 1.5. */
+function outputVersion(opts: Opts): '1.4' | '1.5' {
+  const v = (opts['focus-version'] as string | undefined) ?? '1.4'
+  if (v !== '1.4' && v !== '1.5') throw new UsageError('convert writes FOCUS 1.4 or 1.5: use --focus-version 1.4 or 1.5.')
+  return v
 }
 
 async function convert(files: string[], opts: Opts): Promise<number> {
-  const { p, prices, result } = await runConversion(files, opts)
+  const { p, prices, result, version } = await runConversion(files, opts)
   if (opts.output) writeFileSync(opts.output as string, result.csv)
   else process.stdout.write(result.csv)
 
-  err(`${LABEL[p]} -> FOCUS 1.4: ${result.rows} rows${opts.output ? ` written to ${opts.output}` : ''}${UNVERIFIED[p] ? ` (converter ${UNVERIFIED[p]})` : ''}`)
+  err(`${LABEL[p]} -> FOCUS ${version}: ${result.rows} rows${opts.output ? ` written to ${opts.output}` : ''}${UNVERIFIED[p] ? ` (converter ${UNVERIFIED[p]})` : ''}`)
   err(`  provider total ${usd(result.providerTotal)}, FOCUS BilledCost total ${usd(result.focusTotal)}`)
   // Anthropic rows are priced at its public rates when they reconcile, otherwise from its rounded cents.
   const how = p === 'anthropic'
@@ -185,8 +198,8 @@ async function convert(files: string[], opts: Opts): Promise<number> {
   let code = result.unreadableRows ? 1 : 0
   if (opts.check) {
     err()
-    const report = checkFocus(result.csv, '1.4', AI_CRITERIA)
-    code = Math.max(code, printReport(report, `${opts.output ?? 'output'} (FOCUS 1.4)`, false))
+    const report = checkFocus(result.csv, version, aiCriteria(version))
+    code = Math.max(code, printReport(report, `${opts.output ?? 'output'} (FOCUS ${version})`, false))
   }
   if (!result.unreadableRows) tip()
   return code
@@ -196,8 +209,8 @@ async function report(files: string[], opts: Opts): Promise<number> {
   const tool = `ai-bill-to-focus ${__VERSION__}`
   const all = files.map((file) => ({ name: file, text: read(file) }))
   try {
-    const { result } = await runConversion(files, opts, 'report')
-    process.stdout.write(shareableReport({ tool, files: all, result, check: checkFocus(result.csv, '1.4', AI_CRITERIA) }))
+    const { result, version } = await runConversion(files, opts, 'report')
+    process.stdout.write(shareableReport({ tool, files: all, result, check: checkFocus(result.csv, version, aiCriteria(version)) }))
     return result.unreadableRows ? 1 : 0
   } catch (e) {
     if (!(e instanceof UsageError) || !all.length) throw e
@@ -211,13 +224,15 @@ async function report(files: string[], opts: Opts): Promise<number> {
 
 function criteriaList(spec: string | undefined, version: FocusVersion): string[] {
   const all = Object.keys(criteriaFor(version))
-  if (!spec || spec === 'ai') return AI_CRITERIA
+  if (!spec || spec === 'ai') return aiCriteria(version)
   if (spec === 'all') return all
   if (spec === 'none') return []
-  const list = spec.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean)
-  const unknown = list.filter((c) => !all.includes(c))
+  // Case-insensitive: 1.2-1.4 names are UPPER_SNAKE, 1.5 names are PascalCase.
+  const byLower = new Map(all.map((c) => [c.toLowerCase(), c]))
+  const given = spec.split(',').map((s) => s.trim()).filter(Boolean)
+  const unknown = given.filter((c) => !byLower.has(c.toLowerCase()))
   if (unknown.length) throw new UsageError(`Unknown criteria for FOCUS ${version}: ${unknown.join(', ')}. See --list-criteria.`)
-  return list
+  return given.map((c) => byLower.get(c.toLowerCase())!)
 }
 
 function printReport(r: Report, name: string, strict: boolean): number {
@@ -255,7 +270,7 @@ function check(files: string[], opts: Opts): number {
   const version = (opts['focus-version'] as string | undefined ?? '1.4') as FocusVersion
   if (!VERSIONS.includes(version)) throw new UsageError(`FOCUS version must be one of ${VERSIONS.join(', ')}.`)
   if (opts['list-criteria']) {
-    for (const [k, v] of Object.entries(criteriaFor(version))) process.stdout.write(`${k}${AI_CRITERIA.includes(k) ? ' (ai)' : ''}\n  ${v}\n`)
+    for (const [k, v] of Object.entries(criteriaFor(version))) process.stdout.write(`${k}${aiCriteria(version).includes(k) ? ' (ai)' : ''}\n  ${v}\n`)
     return 0
   }
   if (files.length !== 1) throw new UsageError('check takes exactly one file.')
@@ -275,7 +290,7 @@ function detect(files: string[]): number {
   if (!files.length) throw new UsageError('detect needs a file.')
   for (const file of files) {
     const kind = detectExport(read(file))
-    const report = checkFocus(read(file), '1.4', AI_CRITERIA)
+    const report = checkFocus(read(file), '1.4', aiCriteria('1.4'))
     const what = kind === 'openai-empty' ? 'OpenAI export with no usage (only time columns)'
       : kind ? `${LABEL[kind.provider]} ${kind.slot} export${UNVERIFIED[kind.provider] ? ` (converter ${UNVERIFIED[kind.provider]})` : ''}`
         : report.present.length >= 10 ? `FOCUS-style file (${report.present.length} FOCUS columns); run "check" on it`

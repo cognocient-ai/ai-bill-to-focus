@@ -226,3 +226,45 @@ test('the Cognocient tip never shows outside a terminal', () => {
   const c = run('check', fx('anthropic-cost.csv'))
   assert.doesNotMatch(c.stderr + c.stdout, /Tip:|utm_source/)
 })
+
+test('convert -v 1.5: FOCUS-defined SkuPriceDetails keys, passes the 1.5 checker', () => {
+  const file = join(out, 'anthropic-15.csv')
+  const r = run('convert', fx('anthropic-cost.csv'), fx('anthropic-usage.csv'), '--prices', fx('prices.json'), '-o', file, '-v', '1.5', '--check')
+  assert.equal(r.status, 0, r.stderr + r.stdout)
+  assert.match(r.stderr, /Anthropic -> FOCUS 1\.5: 5 rows/)
+  assert.match(r.stdout, /checked against FOCUS 1\.5/)
+  assert.match(r.stdout, /0 errors, 0 warnings/)
+  const csv = readFileSync(file, 'utf8')
+  assert.match(csv, /""ModelDeveloper"":""Anthropic""/)
+  assert.match(csv, /""TokenCacheAction"":""Write""/)
+  assert.doesNotMatch(csv, /x_ModelDeveloper|x_TokenDirection|x_TokenCacheAction|x_ModelId/)
+  // Same rows and dollars as the 1.4 output.
+  const v14 = run('convert', fx('anthropic-cost.csv'), fx('anthropic-usage.csv'), '--prices', fx('prices.json'))
+  assert.equal(parse(v14.stdout).rows.length, parse(csv).rows.length)
+})
+
+test('convert -v 1.5 keeps provider-specific x_ properties', () => {
+  const r = run('convert', fx('openai-batch-cost.csv'), fx('openai-batch-usage.csv'), '--prices', fx('prices.json'), '-v', '1.5')
+  assert.equal(r.status, 0, r.stderr)
+  assert.match(r.stdout, /""ModelId"":/)
+  assert.match(r.stdout, /""x_ServiceTier"":/)
+})
+
+test('check -v 1.5 uses the 1.5 condition names, case-insensitively', () => {
+  const list = run('check', '-v', '1.5', '--list-criteria')
+  assert.equal(list.status, 0)
+  assert.match(list.stdout, /IncludesRequesterAttribution/)
+  assert.match(list.stdout, /IncludesTags \(ai\)/)
+  const file = join(out, 'anthropic-15b.csv')
+  run('convert', fx('anthropic-cost.csv'), fx('anthropic-usage.csv'), '--prices', fx('prices.json'), '-o', file, '-v', '1.5')
+  const r = run('check', file, '-v', '1.5', '-c', 'includestags,IncludesUsageMeasurement')
+  assert.equal(r.status, 0, r.stdout)
+  const bad = run('check', file, '-v', '1.5', '-c', 'TAGGING_SUPPORTED')
+  assert.equal(bad.status, 2)
+})
+
+test('convert rejects FOCUS versions it does not write', () => {
+  const r = run('convert', fx('together.csv'), '-v', '1.2')
+  assert.equal(r.status, 2)
+  assert.match(r.stderr, /1\.4 or 1\.5/)
+})
