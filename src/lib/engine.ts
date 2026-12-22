@@ -273,7 +273,7 @@ export interface Report {
   checkedRows: number
   header: string[]
   /** A provider export recognised by its headers. */
-  detected: { name: string; note: string; converter?: ConverterId } | null
+  detected: { name: string; note: string; converter?: ConverterId; mapping?: Record<string, string> } | null
   missing: ColumnStatus[]
   present: string[]
   customColumns: string[]
@@ -328,28 +328,81 @@ const SYNONYMS: Record<string, string> = {
 export type ConverterId = 'anthropic' | 'openai' | 'together'
 
 // exact: the header must be exactly these columns.
-const KNOWN_EXPORTS: { match: string[]; exact?: boolean; name: string; note: string; converter?: ConverterId }[] = [
+// mapping: what the converter actually does with each column, shown instead of
+// the generic header guesses (which would e.g. map all of OpenAI's input_tokens
+// to ConsumedQuantity and double count cached input). Keep in step with convert-*.ts.
+const CONVERTER_DOES = 'What the converter does'
+const OPENAI_TIME: Record<string, string> = {
+  start_time_iso: 'ChargePeriodStart',
+  end_time_iso: 'ChargePeriodEnd',
+  start_time: 'Not used while start_time_iso is readable (epoch seconds fallback)',
+  end_time: 'Not used while end_time_iso is readable (epoch seconds fallback)',
+}
+const KNOWN_EXPORTS: { match: string[]; exact?: boolean; name: string; note: string; converter?: ConverterId; mapping?: Record<string, string> }[] = [
   {
     match: ['usage_date_utc', 'token_type', 'cost_usd', 'list_price_usd', 'cost_type'],
     name: 'Anthropic Console Cost export',
     converter: 'anthropic',
+    mapping: {
+      usage_date_utc: 'ChargePeriodStart (as 2026-10-01T00:00:00Z) and ChargePeriodEnd (next day)',
+      model: 'SkuId and x_ModelId (with token_type)',
+      token_type: 'One row per token type: SkuId suffix, SkuMeter and x_TokenCacheAction',
+      cost_usd: 'BilledCost (exact tokens × public price when the Usage export matches to the cent)',
+      list_price_usd: 'ListCost',
+      cost_type: 'SkuMeter for non-token charges (web search, code execution)',
+      workspace: 'x_Workspace', api_key: 'x_ApiKeyName', api_key_id: 'x_ApiKeyId',
+      context_window: 'x_ContextWindow', inference_geo: 'x_InferenceGeo', speed: 'x_Speed',
+    },
     note: 'One row per day, model, API key and token type, with dollars rounded to the cent. It is close to FOCUS grain already: it needs FOCUS column names, full UTC timestamps, and token quantities and unit prices from the matching Usage export.',
   },
   {
     match: ['usage_date_utc', 'usage_input_tokens_no_cache', 'usage_input_tokens_cache_read'],
     name: 'Anthropic Console Usage export',
     converter: 'anthropic',
+    mapping: {
+      usage_date_utc: 'ChargePeriodStart (as 2026-10-01T00:00:00Z) and ChargePeriodEnd (next day)',
+      model_version: 'Joined to the Cost export by model (x_ModelId)',
+      usage_input_tokens_no_cache: 'ConsumedQuantity on the uncached-input row',
+      usage_input_tokens_cache_write_5m: 'ConsumedQuantity on its own row (cache write, 5 min, 1.25× input price)',
+      usage_input_tokens_cache_write_1h: 'ConsumedQuantity on its own row (cache write, 1 hour, 2× input price)',
+      usage_input_tokens_cache_read: 'ConsumedQuantity on its own row (cache read)',
+      usage_output_tokens: 'ConsumedQuantity on the output row',
+      web_search_count: 'ConsumedQuantity on the web search row',
+      workspace: 'Join key with the Cost export', api_key: 'Join key with the Cost export',
+      context_window: 'Join key with the Cost export', speed: 'Join key with the Cost export',
+    },
     note: 'It has token counts per day, model, API key and workspace, but no costs. FOCUS needs one priced row per token type: uncached input, the two cache-write durations, cache reads and output. Anthropic counts these separately (cache tokens are not part of the uncached input count), so they add up without double counting. The Cost page in the Console (platform.claude.com/cost) exports the dollar amounts.',
   },
   {
     match: ['amount_value', 'line_item'],
     name: 'OpenAI Cost export',
+    mapping: {
+      ...OPENAI_TIME,
+      amount_value: 'BilledCost (OpenAI\'s own dollars, never recomputed)',
+      amount_currency: 'BillingCurrency',
+      line_item: 'Split into model + token type: SkuId, SkuMeter, x_ModelId; also kept as x_LineItem',
+      organization_id: 'BillingAccountId', organization_name: 'BillingAccountName',
+      project_id: 'x_ProjectId', project_name: 'x_ProjectName',
+    },
     note: 'One row per time bucket and line item (a model plus a token type, such as "cached input"), with dollars in amount_value. FOCUS needs the model and token type split into SKU columns, full UTC timestamps, and token quantities from the Completions usage export.',
     converter: 'openai',
   },
   {
     match: ['input_tokens', 'output_tokens', 'num_model_requests'],
     name: 'OpenAI Completions usage export',
+    mapping: {
+      ...OPENAI_TIME,
+      input_tokens: 'ConsumedQuantity on the uncached-input row, as input_tokens − input_cached_tokens (input_tokens already includes cached)',
+      input_cached_tokens: 'ConsumedQuantity on its own row (cached input)',
+      output_tokens: 'ConsumedQuantity on the output row (already includes reasoning tokens)',
+      output_reasoning_tokens: 'Not added: a breakdown of output_tokens',
+      input_audio_tokens: 'ConsumedQuantity on its own row (audio input)',
+      output_audio_tokens: 'ConsumedQuantity on its own row (audio output)',
+      model: 'Joined to the Cost export\'s line item by model',
+      batch: 'Splits tokens by price tier when the Cost export does', service_tier: 'Splits tokens by price tier when the Cost export does',
+      project_id: 'Join key with the Cost export (when both have it)',
+      num_model_requests: 'Not used', user_id: 'Not used', api_key_id: 'Not used',
+    },
     note: 'Token counts per time bucket, but no costs. Note that OpenAI counts cached input inside input_tokens, so uncached input is input_tokens minus input_cached_tokens. The Cost export carries the dollars.',
     converter: 'openai',
   },
@@ -362,6 +415,14 @@ const KNOWN_EXPORTS: { match: string[]; exact?: boolean; name: string; note: str
   {
     match: ['Date', 'Line Item', 'Quantity', 'Unit Price (USD)', 'Amount (USD)'],
     name: 'Together AI cost analytics export',
+    mapping: {
+      Date: 'ChargePeriodStart (as a UTC day) and ChargePeriodEnd (next day)',
+      'Line Item': 'SkuId and SkuMeter; also kept as x_LineItem',
+      Dimensions: 'Added to SkuId and SkuMeter; also kept as x_Dimensions',
+      Quantity: 'ConsumedQuantity and PricingQuantity (unit not documented by Together, written as Units)',
+      'Unit Price (USD)': 'ListUnitPrice',
+      'Amount (USD)': 'BilledCost',
+    },
     note: 'One row per day and line item, with quantity, unit price and amount. FOCUS needs its own column names, full UTC timestamps and SKU columns.',
     converter: 'together',
   },
@@ -398,8 +459,10 @@ export function checkFocus(text: string, version: FocusVersion, declaredCriteria
   const customColumns = header.filter((h) => h.startsWith('x_'))
   const unknownColumns = header.filter((h) => !focusColumns.has(h) && !h.startsWith('x_'))
 
+  const detected = KNOWN_EXPORTS.find((k) => k.match.every((c) => header.includes(c)) && (!k.exact || header.length === k.match.length)) ?? null
   const byNorm = new Map([...focusColumns].map((c) => [norm(c), c]))
   const suggestions: Suggestion[] = unknownColumns.map((h) => {
+    if (detected?.mapping) return { column: h, focus: detected.mapping[h] ?? 'Not carried into the FOCUS file', reason: CONVERTER_DOES }
     if (/^tags?[/.:_-]./i.test(h)) return { column: h, focus: 'Tags', reason: 'FOCUS has one Tags column: a JSON object, e.g. {"team":"search"}' }
     if (RENAMED[h]) return { column: h, focus: RENAMED[h], reason: `Not a FOCUS ${version} column` }
     const exact = byNorm.get(norm(h))
@@ -455,7 +518,7 @@ export function checkFocus(text: string, version: FocusVersion, declaredCriteria
     totalRows: body.length,
     checkedRows: rows.length,
     header,
-    detected: KNOWN_EXPORTS.find((k) => k.match.every((c) => header.includes(c)) && (!k.exact || header.length === k.match.length)) ?? null,
+    detected,
     missing,
     present,
     customColumns,

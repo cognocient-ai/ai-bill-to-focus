@@ -55,6 +55,34 @@ npx ai-bill-to-focus report claude_api_cost_2026_10_01_to_2026_10_30.csv claude_
 
 `report` converts in memory and prints a summary that is safe to paste into a public issue: each file's column names, row count and date range, the public model names, how each line item was read, the reconciliation gap as a percentage, and the FOCUS check counts. It contains no dollar amounts and no account, project, workspace or API key names; fine-tuned model names are cut to their base model, and file names are replaced by "file 1", "file 2". Read it before you paste it. The web tool has the same report behind **Copy a report to share**.
 
+Here is what it prints for the sample Anthropic exports in [`test/fixtures`](test/fixtures) (synthetic data). Note what is absent: no dollar amounts, no workspace or key names.
+
+```text
+ai-bill-to-focus 0.3.1: conversion report
+Safe to share: column names, counts and public model names only. No dollar amounts, account, project or key names.
+
+File 1: Anthropic cost export, 5 rows
+  dates: 2026-10-01 to 2026-10-01
+  columns: usage_date_utc, model, workspace, api_key, usage_type, context_window, token_type, cost_usd, list_price_usd, cost_type, inference_geo, speed, api_key_id, api_key_status
+  columns not read by the converter: none
+  models: Claude Sonnet 4.6
+  token_type values: input_no_cache, input_cache_write_5m, input_cache_read, output
+  cost_type values: token, web_search
+  usage_type values: message
+
+File 2: Anthropic usage export, 1 row
+  dates: 2026-10-01 to 2026-10-01
+  columns: usage_date_utc, model_version, api_key, workspace, usage_type, context_window, usage_input_tokens_no_cache, usage_input_tokens_cache_write_5m, usage_input_tokens_cache_write_1h, usage_input_tokens_cache_read, usage_output_tokens, web_search_count, inference_geo, speed
+  columns not read by the converter: none
+  models: claude-sonnet-4-6
+  usage_type values: message
+
+Conversion: 5 FOCUS rows; 4 with quantities and unit prices, 1 dollars only, 0 zero rows skipped, 0 unreadable rows left out
+  reconciliation: FOCUS BilledCost vs the provider's total +0.0000%
+  note: 1 row kept Anthropic's rounded dollars (no matching usage, no public price, or a non-token charge).
+FOCUS 1.4 check: 0 errors, 0 warnings, 119 rules passed
+```
+
 If you have an OpenAI or Together AI export, a report from it is the most useful thing you can [open an issue](https://github.com/cognocient-ai/ai-bill-to-focus/issues) with.
 
 ## When an export format changes
