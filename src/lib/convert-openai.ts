@@ -9,8 +9,12 @@
 // item, 1-day interval) and optionally the Completions activity export for
 // token counts. BilledCost is always OpenAI's own amount_value; token counts
 // only fill ConsumedQuantity and derive the unit price, so a mismatched join
-// can never change a dollar figure. OpenAI counts cached input INSIDE
-// input_tokens, so uncached input = input_tokens - input_cached_tokens.
+// can never change a dollar figure. OpenAI counts cache reads AND cache writes
+// INSIDE input_tokens, so uncached input = input_tokens - input_cached_tokens
+// - input_cache_write_tokens. Writes are billed at their own rate from GPT-5.6
+// (1.25x input for 30 minutes, 2.5x for 12 hours). They are only taken out of
+// input when the cost file bills them on their own line; otherwise their
+// dollars are in the input line, and their tokens stay there too.
 // Reasoning tokens are billed as output and sit inside output_tokens the same
 // way, so they are never added on top.
 //
@@ -33,6 +37,9 @@ export const USAGE_COLUMNS = [
   'num_model_requests', 'project_id', 'user_id', 'api_key_id', 'model', 'batch', 'service_tier',
   // A breakdown of output_tokens, never added to it.
   'output_reasoning_tokens',
+  'input_cache_write_tokens', 'input_cache_write_30m_tokens', 'input_cache_write_12h_tokens',
+  // input_tokens minus cache reads and writes: worked out here instead.
+  'input_uncached_tokens',
 ]
 
 export function isOpenAICost(header: string[]) { return header.includes('amount_value') && header.includes('line_item') }
@@ -45,7 +52,7 @@ export function exportKind(text: string): 'openai-cost' | 'openai-usage' | 'open
   return isOpenAICost(header) ? 'openai-cost' : isOpenAIUsage(header) ? 'openai-usage' : isOpenAIEmpty(header) ? 'openai-empty' : null
 }
 
-type Kind = 'input' | 'cached' | 'cache-write' | 'audio-input' | 'audio-output' | 'output' | 'other'
+type Kind = 'input' | 'cached' | 'cache-write' | 'cache-write-30m' | 'cache-write-12h' | 'audio-input' | 'audio-output' | 'output' | 'other'
 export type Tier = 'standard' | 'batch' | 'flex' | 'priority'
 
 // "(batch)", "batch", "flex tier", "[priority]" anywhere in a line item.
@@ -73,7 +80,8 @@ export function parseLineItem(lineItem: string): { model: string; kind: Kind; la
   const label = (i === -1 ? '' : plain.slice(i + 1)).trim()
   const l = label.toLowerCase()
   const kind: Kind =
-    /cache[ds]?\s*writ/.test(l) ? 'cache-write'
+    /cach(e|ed|es|ing)[\s_-]*writ/.test(l)
+      ? (/\b12[\s-]*h/.test(l) ? 'cache-write-12h' : /\b30[\s-]*m/.test(l) ? 'cache-write-30m' : 'cache-write')
       : /cached|cache read/.test(l) ? 'cached'
         : /audio/.test(l) && /input/.test(l) ? 'audio-input'
           : /audio/.test(l) && /output/.test(l) ? 'audio-output'
@@ -87,10 +95,14 @@ const METERS: Record<Exclude<Kind, 'other'>, { meter: string; suffix: string; di
   input:          { meter: 'Input Tokens', suffix: 'input', direction: 'Input', cache: 'Uncached' },
   cached:         { meter: 'Cache Read Input Tokens', suffix: 'cache-read', direction: 'Input', cache: 'Read' },
   'cache-write':  { meter: 'Cache Write Input Tokens', suffix: 'cache-write', direction: 'Input', cache: 'Write' },
+  'cache-write-30m': { meter: 'Cache Write Input Tokens (30 min)', suffix: 'cache-write-30m', direction: 'Input', cache: 'Write' },
+  'cache-write-12h': { meter: 'Cache Write Input Tokens (12 hours)', suffix: 'cache-write-12h', direction: 'Input', cache: 'Write' },
   'audio-input':  { meter: 'Audio Input Tokens', suffix: 'audio-input', direction: 'Input' },
   'audio-output': { meter: 'Audio Output Tokens', suffix: 'audio-output', direction: 'Output' },
   output:         { meter: 'Output Tokens', suffix: 'output', direction: 'Output' },
 }
+
+const isWrite = (k: Kind) => k === 'cache-write' || k === 'cache-write-30m' || k === 'cache-write-12h'
 
 const EXTRA_COLUMNS = ['x_PriceSource', 'x_LineItem', 'x_ProjectId', 'x_ProjectName']
 
@@ -145,7 +157,7 @@ export function convertOpenAI(costText: string, usageText: string | null, prices
       if (!start || !model) continue
       const counts: Record<string, number> = {}
       let ok = true
-      for (const c of ['input_tokens', 'input_cached_tokens', 'output_tokens', 'input_audio_tokens', 'output_audio_tokens']) {
+      for (const c of ['input_tokens', 'input_cached_tokens', 'input_cache_write_tokens', 'input_cache_write_30m_tokens', 'input_cache_write_12h_tokens', 'output_tokens', 'input_audio_tokens', 'output_audio_tokens']) {
         const v = numeric(u.get(r, c))
         if (v !== null && !Number.isFinite(v)) { bad(u.get(r, c)); ok = false; break }
         counts[c] = v ?? 0
@@ -158,9 +170,16 @@ export function convertOpenAI(costText: string, usageText: string | null, prices
       const add = (kind: Kind, v: number) => {
         for (const t of [tier, '*']) usage.set(`${key}|${t}|${kind}`, (usage.get(`${key}|${t}|${kind}`) ?? 0) + v)
       }
-      // OpenAI's input_tokens already includes the cached tokens.
+      // OpenAI's input_tokens already includes the cache reads and writes. The
+      // writes stay in 'input' here; they come out below, per cost line item.
       add('input', Math.max(0, counts.input_tokens - counts.input_cached_tokens))
       add('cached', counts.input_cached_tokens)
+      // The 30-minute count can be missing on older rows, so derive it.
+      const w12 = counts.input_cache_write_12h_tokens
+      const writes = Math.max(counts.input_cache_write_tokens, counts.input_cache_write_30m_tokens + w12)
+      add('cache-write', writes)
+      add('cache-write-12h', w12)
+      add('cache-write-30m', writes - w12)
       add('output', counts.output_tokens)
       add('audio-input', counts.input_audio_tokens)
       add('audio-output', counts.output_audio_tokens)
@@ -176,17 +195,37 @@ export function convertOpenAI(costText: string, usageText: string | null, prices
     const start = bucketStart(cost, r)
     return start ? [dayOf(start.toISOString()), baseModel(model), usageByProject ? cost.get(r, 'project_id') : ''].join('|') : null
   }
+  // Same for cache writes: which keys bill them on their own line, per tier.
   const tieredCost = new Set<string>()
+  const writeLines = new Map<string, Set<Kind>>()
   for (const r of cost.body) {
     const li = parseLineItem(cost.get(r, 'line_item') ?? '')
-    const key = li.tier !== 'standard' ? keyOf(r, li.model) : null
-    if (key) tieredCost.add(key)
+    if (li.tier === 'standard' && !isWrite(li.kind)) continue
+    const key = keyOf(r, li.model)
+    if (!key) continue
+    if (li.tier !== 'standard') tieredCost.add(key)
+    if (isWrite(li.kind)) for (const t of [li.tier, '*']) {
+      const k = `${key}|${t}`
+      if (!writeLines.has(k)) writeLines.set(k, new Set())
+      writeLines.get(k)!.add(li.kind)
+    }
+  }
+  const sumUsage = (scope: string, kind: Kind) => usage.get(`${scope}|${kind}`) ?? 0
+  /** Tokens a write line item covers: its own lifetime, or whatever no other line claims. */
+  const writeQty = (scope: string, kind: Kind) => {
+    if (kind !== 'cache-write') return sumUsage(scope, kind)
+    const lines = writeLines.get(scope)
+    return sumUsage(scope, 'cache-write')
+      - (lines?.has('cache-write-30m') ? sumUsage(scope, 'cache-write-30m') : 0)
+      - (lines?.has('cache-write-12h') ? sumUsage(scope, 'cache-write-12h') : 0)
   }
 
   const out: Record<string, string | null>[] = []
   let skipped = 0, providerTotal = 0, focusTotal = 0, withQty = 0, withoutQty = 0, dropped = 0
   const unknownKinds = new Set<string>()
   const blended = new Set<string>()
+  const writesInInput = new Set<string>()
+  const blendedWrites = new Set<string>()
 
   let badDates = 0, badDateUsd = 0, badDateExample = ''
   for (const r of cost.body) {
@@ -229,9 +268,21 @@ export function convertOpenAI(costText: string, usageText: string | null, prices
         x_ModelDeveloper: 'OpenAI', x_ModelId: model, x_TokenDirection: m.direction,
         ...(m.cache ? { x_TokenCacheAction: m.cache } : {}), ...(tierInfo ? { x_ServiceTier: tierInfo.label } : {}),
       }
-      if (u && kind !== 'cache-write') {
+      if (u) {
         const split = tieredCost.has(key)
-        qty = usage.get(`${key}|${split ? tier : '*'}|${kind}`) ?? null
+        const scope = `${key}|${split ? tier : '*'}`
+        if (isWrite(kind)) {
+          qty = writeQty(scope, kind) || null
+          const lines = writeLines.get(scope)
+          if (kind === 'cache-write' && lines?.size === 1 && sumUsage(scope, 'cache-write-30m') && sumUsage(scope, 'cache-write-12h')) blendedWrites.add(model)
+        } else qty = usage.get(`${scope}|${kind}`) ?? null
+        if (kind === 'input' && qty) {
+          // Take out exactly the writes that have a line of their own.
+          const lines = [...(writeLines.get(scope) ?? [])]
+          const billed = lines.reduce((n, k) => n + writeQty(scope, k), 0)
+          qty = Math.max(0, qty - billed)
+          if (sumUsage(scope, 'cache-write') > billed) writesInInput.add(model)
+        }
         if (!split && qty && (usageTiers.get(key)?.size ?? 0) > 1) blended.add(model)
       }
     }
@@ -243,7 +294,7 @@ export function convertOpenAI(costText: string, usageText: string | null, prices
     // A joined quantity that implies a price far from the public one is a bad
     // join (e.g. a line item the usage file splits differently): drop it.
     const pub = kind === 'other' ? null : priceFor(prices, model)
-    const base = pub ? (kind === 'cached' ? pub.cacheRead : kind === 'output' || kind === 'audio-output' ? pub.output : pub.input) : null
+    const base = pub ? (kind === 'cached' ? pub.cacheRead : isWrite(kind) ? pub.input * (kind === 'cache-write-12h' ? 2.5 : 1.25) : kind === 'output' || kind === 'audio-output' ? pub.output : pub.input) : null
     const pubRate = base !== null ? base * (tierInfo?.mult ?? 1) : null
     if (unitPrice !== null && pubRate && pubRate > 0 && (unitPrice > pubRate * 3 || unitPrice < pubRate / 3)) {
       dropped++
@@ -268,6 +319,8 @@ export function convertOpenAI(costText: string, usageText: string | null, prices
   const unread = { cost: unreadColumns(cost.header, COST_COLUMNS), ...(u ? { usage: unreadColumns(u.header, USAGE_COLUMNS) } : {}) }
   if (unknownKinds.size) warnings.push(`Line items kept as written, not split by token type: ${[...unknownKinds].slice(0, 6).join(', ')}${unknownKinds.size > 6 ? ', …' : ''}.`)
   if (blended.size) warnings.push(`The usage file mixes Batch or service-tier tokens with standard ones for ${[...blended].slice(0, 4).join(', ')}, but the cost file doesn't split them, so those unit prices blend the two rates. Dollars are unaffected.`)
+  if (writesInInput.size) warnings.push(`The usage file counts cache-write tokens for ${[...writesInInput].slice(0, 4).join(', ')}, but the cost file has no line item for some or all of them, so they stay in the Input Tokens rows. From GPT-5.6 OpenAI bills writes above the input rate, so those unit prices may be a blend. Dollars are unaffected.`)
+  if (blendedWrites.size) warnings.push(`The cost file has one cache-write line for ${[...blendedWrites].slice(0, 4).join(', ')}, but the usage file has both 30-minute and 12-hour writes, so that unit price blends the two rates. Dollars are unaffected.`)
   if (dropped) warnings.push(`${dropped} row${dropped === 1 ? '' : 's'}: the usage file's token count implied a price far from OpenAI's public one, so the quantity was left out rather than trusted.`)
   if (u && withoutQty && withQty) warnings.push(`${withoutQty} row${withoutQty === 1 ? ' has' : 's have'} no matching token count in the usage file.`)
   for (const w of [badDateWarning(badDates, badDateExample, badDateUsd), unreadableWarning(unreadable, unreadableExample), unreadWarning('cost export', unread.cost), unreadWarning('usage export', unread.usage ?? [])]) if (w) warnings.push(w)

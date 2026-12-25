@@ -392,8 +392,11 @@ const KNOWN_EXPORTS: { match: string[]; exact?: boolean; name: string; note: str
     name: 'OpenAI Completions usage export',
     mapping: {
       ...OPENAI_TIME,
-      input_tokens: 'ConsumedQuantity on the uncached-input row, as input_tokens − input_cached_tokens (input_tokens already includes cached)',
+      input_tokens: 'ConsumedQuantity on the uncached-input row, as input_tokens − input_cached_tokens − input_cache_write_tokens (input_tokens already includes both)',
       input_cached_tokens: 'ConsumedQuantity on its own row (cached input)',
+      input_cache_write_tokens: 'ConsumedQuantity on its own row (cache write), when the Cost export bills writes separately',
+      input_cache_write_30m_tokens: 'Splits cache writes by lifetime when the Cost export does', input_cache_write_12h_tokens: 'Splits cache writes by lifetime when the Cost export does',
+      input_uncached_tokens: 'Not used: worked out from the other columns',
       output_tokens: 'ConsumedQuantity on the output row (already includes reasoning tokens)',
       output_reasoning_tokens: 'Not added: a breakdown of output_tokens',
       input_audio_tokens: 'ConsumedQuantity on its own row (audio input)',
@@ -403,7 +406,7 @@ const KNOWN_EXPORTS: { match: string[]; exact?: boolean; name: string; note: str
       project_id: 'Join key with the Cost export (when both have it)',
       num_model_requests: 'Not used', user_id: 'Not used', api_key_id: 'Not used',
     },
-    note: 'Token counts per time bucket, but no costs. Note that OpenAI counts cached input inside input_tokens, so uncached input is input_tokens minus input_cached_tokens. The Cost export carries the dollars.',
+    note: 'Token counts per time bucket, but no costs. Note that OpenAI counts cache reads and cache writes inside input_tokens, so uncached input is input_tokens minus both. The Cost export carries the dollars.',
     converter: 'openai',
   },
   {

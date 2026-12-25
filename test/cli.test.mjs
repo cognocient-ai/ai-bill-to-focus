@@ -61,6 +61,50 @@ test('openai: dollars from amount_value, uncached input = input - cached', () =>
   assert.ok(input.includes(',100000.0,Tokens,'), input) // 120000 input - 20000 cached
 })
 
+// OpenAI doesn't document the cache-write line item's name, so these line items are assumed.
+const cacheWriteRun = (name, lines, usage) => {
+  const day = '1790812800,1790899200,2026-10-01T00:00:00+00:00,2026-10-02T00:00:00+00:00'
+  const c = join(out, `${name}-cost.csv`), u = join(out, `${name}-usage.csv`)
+  writeFileSync(c, ['start_time,end_time,start_time_iso,end_time_iso,amount_value,amount_currency,line_item,project_id',
+    ...lines.map(([usd, li]) => `${day},${usd},usd,"gpt-5.6-terra, ${li}",p`)].join('\n'))
+  writeFileSync(u, ['start_time,end_time,start_time_iso,end_time_iso,input_tokens,output_tokens,input_cached_tokens,input_cache_write_tokens,input_cache_write_30m_tokens,input_cache_write_12h_tokens,num_model_requests,project_id,model,batch',
+    ...usage.map((x) => `${day},${x},9,p,gpt-5.6-terra,False`)].join('\n'))
+  const prices = join(out, 'prices-56.json')
+  writeFileSync(prices, JSON.stringify({ models: [{ model: 'gpt-5.6-terra', input_per_1m: 2, output_per_1m: 12, cache_read_per_1m: 0.2 }] }))
+  const r = run('convert', c, u, '--prices', prices, '--check')
+  assert.equal(r.status, 0, r.stderr + r.stdout)
+  assert.doesNotMatch(r.stderr, /not read|doesn't read/)
+  return { ...r, row: (sku) => r.stdout.split('\n').find((l) => l.includes(`openai/gpt-5.6-terra/${sku}@`)) ?? '' }
+}
+
+test('openai: cache writes come out of input and get their own row', () => {
+  const r = cacheWriteRun('writes', [[0.2, 'input'], [0.14, 'cached input'], [0.5, 'cache write']], ['1000000,0,700000,200000,200000,0'])
+  assert.match(r.row('input'), /input@2\.0,/)
+  assert.match(r.row('input'), /,100000\.0,Tokens,/)
+  assert.match(r.row('cache-read'), /,700000\.0,Tokens,/)
+  assert.match(r.row('cache-write'), /cache-write@2\.5,/)
+  assert.match(r.row('cache-write'), /,200000\.0,Tokens,/)
+  assert.doesNotMatch(r.stderr, /blend/)
+})
+
+test('openai: 30-minute and 12-hour cache writes split when the cost file splits them', () => {
+  // The 30-minute count is empty, as OpenAI says it can be on older rows.
+  const lines = [[0.2, 'input'], [0.25, 'cache write'], [0.5, 'cache write 12h']]
+  const r = cacheWriteRun('ttl', lines, ['300000,0,0,200000,,100000'])
+  assert.match(r.row('input'), /,100000\.0,Tokens,/)
+  assert.match(r.row('cache-write'), /cache-write@2\.5,/)
+  assert.match(r.row('cache-write-12h'), /cache-write-12h@5\.0,/)
+  const one = cacheWriteRun('ttl-one', [[0.2, 'input'], [0.75, 'cache write']], ['300000,0,0,200000,,100000'])
+  assert.match(one.row('cache-write'), /,200000\.0,Tokens,/)
+  assert.match(one.stderr, /blends the two rates/)
+})
+
+test('openai: cache writes without a cost line stay in input, with a note', () => {
+  const r = cacheWriteRun('no-line', [[0.6, 'input']], ['300000,0,0,200000,200000,0'])
+  assert.match(r.row('input'), /,300000\.0,Tokens,/)
+  assert.match(r.stderr, /cost file has no line item/)
+})
+
 test('openai: Batch line items get only Batch tokens, standard ones only standard tokens', () => {
   const r = run('convert', fx('openai-batch-cost.csv'), fx('openai-batch-usage.csv'), '--prices', fx('prices.json'), '--check')
   assert.equal(r.status, 0, r.stderr + r.stdout)

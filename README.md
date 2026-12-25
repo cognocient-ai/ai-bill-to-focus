@@ -58,7 +58,7 @@ npx ai-bill-to-focus report claude_api_cost_2026_10_01_to_2026_10_30.csv claude_
 Here is what it prints for the sample Anthropic exports in [`test/fixtures`](test/fixtures) (synthetic data). Note what is absent: no dollar amounts, no workspace or key names.
 
 ```text
-ai-bill-to-focus 0.3.1: conversion report
+ai-bill-to-focus 0.3.2: conversion report
 Safe to share: column names, counts and public model names only. No dollar amounts, account, project or key names.
 
 File 1: Anthropic cost export, 5 rows
@@ -97,7 +97,7 @@ Columns are read by name, so a reordered file converts the same. Every converter
 - One FOCUS row per day, model and token type: uncached input, cache writes, cache reads and output each get their own `SkuId`, `SkuMeter` and unit price.
 - `BilledCost` is always the provider's own dollar figure.
   - **Anthropic:** with both exports, a token row is priced as tokens × Anthropic's public price (cache writes 1.25× or 2× input). The row keeps that exact figure only when it rounds to the Cost export's cents; otherwise it keeps the provider's rounded dollars. `x_PriceSource` says which.
-  - **OpenAI:** `input_tokens` already includes cached tokens, so uncached input is `input_tokens - input_cached_tokens`. Reasoning tokens are inside `output_tokens` the same way and are never added on top. Token counts fill `ConsumedQuantity` and derive the unit price, but never change a dollar amount. If a joined count implies a price more than 3× away from OpenAI's public price (adjusted for Batch, Flex or Priority), the count is dropped.
+  - **OpenAI:** `input_tokens` already includes cache reads and cache writes, so uncached input is `input_tokens - input_cached_tokens - input_cache_write_tokens`. OpenAI bills writes at their own rate from GPT-5.6 (1.25× input for 30 minutes, 2.5× for 12 hours). When the cost export gives writes a line item, they get their own row; when it doesn't, their tokens stay in the input row and a note says so. Reasoning tokens are inside `output_tokens` the same way and are never added on top. Token counts fill `ConsumedQuantity` and derive the unit price, but never change a dollar amount. If a joined count implies a price more than 3× away from OpenAI's public price (adjusted for Batch, Flex or Priority), the count is dropped.
   - **OpenAI Batch and service tiers:** Batch, Flex and Priority bill the same model and token type at a different price. When the cost export gives a tier its own line item, it becomes its own FOCUS row (`SkuId` `.../input-batch`, `SkuMeter` "Input Tokens (Batch)") and gets only that tier's tokens, using the usage export's `batch` and `service_tier` columns. If the cost export doesn't split them, the row's unit price is a blend of the two rates and a note says so.
 - Unit prices are written to 12 significant digits and dollar amounts to 10 decimal places, so there is no floating-point noise. The one exception is `ListCost`: it is the exact floating-point product of `ListUnitPrice` and `PricingQuantity` (for example `0.30000000000000004` for 3.0 × 0.1), because the FOCUS validator checks that product with exact equality.
 - Provider details that FOCUS has no column for are kept as `x_` columns: workspace, API key, project, line item and so on. `Tags` is a single JSON column, as the spec requires.
