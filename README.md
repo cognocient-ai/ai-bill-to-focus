@@ -1,5 +1,7 @@
 # ai-bill-to-focus
 
+[<img src="https://www.cognocient.com/images/finops-hub-badge.png" alt="Listed on the FinOps Hub" width="200">](https://hub.finopsweekly.com/open-source/ai-bill-to-focus?utm_source=badge&utm_medium=embed&utm_campaign=hub-badge)
+
 Turn AI provider bills into [FinOps FOCUS](https://focus.finops.org) 1.4 or 1.5 CSV, and check any CSV against the FOCUS 1.2, 1.3, 1.4 or 1.5 rules. Everything runs on your machine; your files are never uploaded.
 
 ```sh
